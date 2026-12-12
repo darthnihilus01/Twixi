@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Activity, Brain, Link2, RefreshCw, Users } from "lucide-react";
 import { toast } from "sonner";
 import { RuntimeOriginBadge } from "../components/RuntimeOriginBadge";
@@ -22,6 +22,7 @@ const STATE_FRAME: Record<string, string> = {
 export default function DashboardPage() {
   const { user } = useAuth();
   const runtime = usePortalRuntime();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -42,6 +43,13 @@ export default function DashboardPage() {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (searchParams.get("oauth") === "success") {
+      toast.success("Signed in with Google and connected Gmail, Calendar, and Tasks");
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   useEffect(() => {
     void loadDashboard();

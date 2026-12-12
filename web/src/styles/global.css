@@ -161,6 +161,33 @@ button {
   font-size: 0.875rem;
 }
 
+.btn-google {
+  width: 100%;
+  background-color: var(--bg-surface);
+  color: var(--ink-primary);
+  border-color: var(--border-strong);
+}
+
+.btn-google:hover:not(:disabled) {
+  background-color: var(--bg-subtle);
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--ink-muted);
+  font-size: 0.8125rem;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background-color: var(--border-hairline);
+}
+
 /* Header */
 .site-header {
   position: sticky;

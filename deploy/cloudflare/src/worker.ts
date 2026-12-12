@@ -468,7 +468,8 @@ export default {
     }
 
     if (request.method === "GET" && path === "/api/health") {
-      return jsonResp({ ok: true, service: "twixi-portal-edge" });
+      const oauthReady = Boolean((env.GOOGLE_CLIENT_ID || "").trim() && (env.GOOGLE_CLIENT_SECRET || "").trim());
+      return jsonResp({ ok: true, service: "twixi-portal-edge", google_oauth_enabled: oauthReady });
     }
 
     if (request.method === "POST" && path === "/api/auth/signup") {
@@ -569,9 +570,223 @@ export default {
     }
 
     if (request.method === "GET" && path === "/api/auth/me") {
+      const oauthReady = Boolean((env.GOOGLE_CLIENT_ID || "").trim() && (env.GOOGLE_CLIENT_SECRET || "").trim());
       const ctx = await getSession(request, env);
-      if (!ctx) return jsonResp({ authenticated: false, user: null, csrf_token: null });
-      return jsonResp({ authenticated: true, user: ctx.user, csrf_token: ctx.session.csrf_token });
+      if (!ctx) return jsonResp({ authenticated: false, user: null, csrf_token: null, google_oauth_enabled: oauthReady });
+      return jsonResp({ authenticated: true, user: ctx.user, csrf_token: ctx.session.csrf_token, google_oauth_enabled: oauthReady });
+    }
+
+    if (request.method === "GET" && path === "/api/accounts/google_workspace/oauth/start") {
+      const existingAuth = await getSession(request, env);
+      const clientId = (env.GOOGLE_CLIENT_ID || "").trim();
+      const clientSecret = (env.GOOGLE_CLIENT_SECRET || "").trim();
+      if (!clientId || !clientSecret) {
+        const target = existingAuth ? "/dashboard/accounts" : "/login";
+        const qs = new URLSearchParams({
+          oauth: "error",
+          provider: "google_workspace",
+          detail: "Google OAuth client credentials are not configured.",
+        });
+        return new Response(null, {
+          status: 302,
+          headers: { Location: `${url.origin}${target}?${qs.toString()}` },
+        });
+      }
+      const state = randomToken(24);
+      const redirectUri = `${url.origin}/api/accounts/google_workspace/callback`;
+      const scopes = (PROVIDER_MAP.get("google_workspace")?.default_scopes || []).join(" ");
+      const authParams = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: "code",
+        scope: scopes,
+        access_type: "offline",
+        prompt: "consent",
+        include_granted_scopes: "true",
+        state,
+      });
+      const isHttps = request.url.startsWith("https://");
+      const stateCookie = `twixi_oauth_state=${encodeURIComponent(state)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600${isHttps ? "; Secure" : ""}`;
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: `https://accounts.google.com/o/oauth2/v2/auth?${authParams.toString()}`,
+          "Set-Cookie": stateCookie,
+        },
+      });
+    }
+
+    if (request.method === "GET" && path === "/api/accounts/google_workspace/callback") {
+      const existingAuth = await getSession(request, env);
+      const cookies = parseCookies(request.headers.get("cookie"));
+      const cookieState = cookies["twixi_oauth_state"] || "";
+      const qState = url.searchParams.get("state") || "";
+      const code = url.searchParams.get("code") || "";
+      const errParam = url.searchParams.get("error") || "";
+      const isHttps = request.url.startsWith("https://");
+      const clearStateCookie = `twixi_oauth_state=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${isHttps ? "; Secure" : ""}`;
+
+      const redirectErr = (msg: string) => {
+        const target = existingAuth ? "/dashboard/accounts" : "/login";
+        const qs = new URLSearchParams({ oauth: "error", provider: "google_workspace", detail: msg });
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: `${url.origin}${target}?${qs.toString()}`,
+            "Set-Cookie": clearStateCookie,
+          },
+        });
+      };
+
+      if (errParam) return redirectErr(`Google denied authorization (${errParam}).`);
+      if (!qState || !cookieState || !constantTimeEq(qState, cookieState)) {
+        return redirectErr("OAuth state mismatch. Please try continuing with Google again.");
+      }
+      if (!code) return redirectErr("Missing authorization code from Google.");
+
+      const clientId = (env.GOOGLE_CLIENT_ID || "").trim();
+      const clientSecret = (env.GOOGLE_CLIENT_SECRET || "").trim();
+      if (!clientId || !clientSecret) {
+        return redirectErr("Google OAuth client credentials are not configured.");
+      }
+
+      const redirectUri = `${url.origin}/api/accounts/google_workspace/callback`;
+      const tokResp = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          code,
+          client_id: clientId,
+          client_secret: clientSecret,
+          redirect_uri: redirectUri,
+          grant_type: "authorization_code",
+        }).toString(),
+      });
+      if (!tokResp.ok) {
+        return redirectErr(`Google token exchange failed (HTTP ${tokResp.status}).`);
+      }
+      const tok = (await tokResp.json()) as Record<string, unknown>;
+      const accessToken = String(tok.access_token || "").trim();
+      let refreshToken = String(tok.refresh_token || "").trim();
+      if (!accessToken) {
+        return redirectErr("Google did not return an access token.");
+      }
+
+      const infoResp = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!infoResp.ok) {
+        return redirectErr("Could not fetch your Google profile email.");
+      }
+      const info = (await infoResp.json()) as Record<string, unknown>;
+      const googleEmail = String(info.email || "").trim().toLowerCase();
+      const emailVerified = info.email_verified !== false;
+      const googleName = String(info.name || "").trim();
+      const grantedScopes = String(tok.scope || "").trim()
+        ? String(tok.scope).split(" ")
+        : PROVIDER_MAP.get("google_workspace")?.default_scopes || [];
+
+      if (!existingAuth && (!googleEmail || !emailVerified)) {
+        return redirectErr("Google account must have a verified email address to sign in.");
+      }
+
+      const now = Date.now() / 1000;
+      let targetUserId = existingAuth?.user.id || 0;
+      let targetEmail = existingAuth?.user.email || googleEmail;
+      let newSessionCookie: string | null = null;
+
+      if (!existingAuth) {
+        let userRow = await env.DB.prepare("SELECT * FROM portal_users WHERE email = ?")
+          .bind(googleEmail)
+          .first<Record<string, unknown>>();
+        if (!userRow) {
+          const countRow = await env.DB.prepare("SELECT COUNT(*) AS c FROM portal_users").first<{ c: number }>();
+          const isOwner = Number(countRow?.c || 0) === 0 ? 1 : 0;
+          const displayName = googleName || googleEmail.split("@")[0];
+          const randomPwHash = await hashPassword(randomToken(32));
+          const ins = await env.DB.prepare(
+            "INSERT INTO portal_users (email, display_name, password_hash, is_owner, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+          )
+            .bind(googleEmail, displayName, randomPwHash, isOwner, now, now)
+            .run();
+          targetUserId = Number(ins.meta.last_row_id);
+          await recordEvent(env, targetUserId, "user_signup", "ok", "google_workspace", `Signed up with Google (${googleEmail})`);
+        } else {
+          targetUserId = Number(userRow.id);
+          await recordEvent(env, targetUserId, "user_login", "ok", "google_workspace", `Signed in with Google (${googleEmail})`);
+        }
+        targetEmail = googleEmail;
+
+        const rawToken = randomToken(32);
+        const tokenHash = await sha256Hex(rawToken);
+        const sessionId = randomToken(12);
+        const csrfToken = randomToken(24);
+        const ua = (request.headers.get("user-agent") || "").slice(0, 240);
+        await env.DB.prepare(
+          "INSERT INTO portal_sessions (token_hash, session_id, user_id, csrf_token, user_agent, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        )
+          .bind(tokenHash, sessionId, targetUserId, csrfToken, ua, now, now, now + 7 * 86400)
+          .run();
+        newSessionCookie = sessionCookieHeader(rawToken, request.url);
+      }
+
+      const emailAddr = googleEmail || targetEmail;
+      const existing = await env.DB.prepare(
+        "SELECT secret_blob FROM linked_accounts WHERE user_id = ? AND provider = ?"
+      )
+        .bind(targetUserId, "google_workspace")
+        .first<{ secret_blob?: string }>();
+      if (!refreshToken && existing?.secret_blob) {
+        try {
+          refreshToken = String(JSON.parse(existing.secret_blob).refresh_token || "");
+        } catch {
+          // ignore
+        }
+      }
+
+      const tokenPayload = {
+        access_token: accessToken,
+        refresh_token: refreshToken,
+        expires_at: now + Number(tok.expires_in || 3600),
+        token_type: String(tok.token_type || "Bearer"),
+      };
+      await env.DB.prepare(
+        `INSERT INTO linked_accounts
+         (user_id, provider, account_label, auth_type, status, secret_blob, secret_hint, metadata_json, scopes_json, updated_at)
+         VALUES (?, 'google_workspace', ?, 'oauth', 'connected', ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, provider) DO UPDATE SET
+           account_label = excluded.account_label,
+           auth_type = 'oauth',
+           status = 'connected',
+           secret_blob = excluded.secret_blob,
+           secret_hint = excluded.secret_hint,
+           metadata_json = excluded.metadata_json,
+           scopes_json = excluded.scopes_json,
+           updated_at = excluded.updated_at`
+      )
+        .bind(
+          targetUserId,
+          emailAddr,
+          JSON.stringify(tokenPayload),
+          maskSecret(refreshToken || accessToken),
+          JSON.stringify({ account_email: emailAddr, google_name: googleName, oauth_connected: true }),
+          JSON.stringify(grantedScopes),
+          now
+        )
+        .run();
+
+      await recordEvent(env, targetUserId, "account_linked", "ok", "google_workspace", `Connected Google OAuth (${emailAddr})`);
+
+      const destPath = existingAuth ? "/dashboard/accounts" : "/dashboard";
+      const okQs = new URLSearchParams({ oauth: "success", provider: "google_workspace" });
+      const respHeaders = new Headers({
+        Location: `${url.origin}${destPath}?${okQs.toString()}`,
+      });
+      respHeaders.append("Set-Cookie", clearStateCookie);
+      if (newSessionCookie) {
+        respHeaders.append("Set-Cookie", newSessionCookie);
+      }
+      return new Response(null, { status: 302, headers: respHeaders });
     }
 
     const auth = await getSession(request, env);
@@ -674,157 +889,6 @@ export default {
 
     if (request.method === "GET" && path === "/api/accounts") {
       return jsonResp(await listAccountsForUser(env, auth.user.id));
-    }
-
-    if (request.method === "GET" && path === "/api/accounts/google_workspace/oauth/start") {
-      const clientId = (env.GOOGLE_CLIENT_ID || "").trim();
-      const clientSecret = (env.GOOGLE_CLIENT_SECRET || "").trim();
-      if (!clientId || !clientSecret) {
-        return jsonResp({ detail: "Google OAuth client credentials are not configured." }, 400);
-      }
-      const state = randomToken(24);
-      const redirectUri = `${url.origin}/api/accounts/google_workspace/callback`;
-      const scopes = (PROVIDER_MAP.get("google_workspace")?.default_scopes || []).join(" ");
-      const authParams = new URLSearchParams({
-        client_id: clientId,
-        redirect_uri: redirectUri,
-        response_type: "code",
-        scope: scopes,
-        access_type: "offline",
-        prompt: "consent",
-        include_granted_scopes: "true",
-        state,
-      });
-      const isHttps = request.url.startsWith("https://");
-      const stateCookie = `twixi_oauth_state=${encodeURIComponent(state)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600${isHttps ? "; Secure" : ""}`;
-      return new Response(null, {
-        status: 302,
-        headers: {
-          Location: `https://accounts.google.com/o/oauth2/v2/auth?${authParams.toString()}`,
-          "Set-Cookie": stateCookie,
-        },
-      });
-    }
-
-    if (request.method === "GET" && path === "/api/accounts/google_workspace/callback") {
-      const cookies = parseCookies(request.headers.get("cookie"));
-      const cookieState = cookies["twixi_oauth_state"] || "";
-      const qState = url.searchParams.get("state") || "";
-      const code = url.searchParams.get("code") || "";
-      const errParam = url.searchParams.get("error") || "";
-      const isHttps = request.url.startsWith("https://");
-      const clearStateCookie = `twixi_oauth_state=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${isHttps ? "; Secure" : ""}`;
-
-      const redirectErr = (msg: string) => {
-        const qs = new URLSearchParams({ oauth: "error", provider: "google_workspace", detail: msg });
-        return new Response(null, {
-          status: 302,
-          headers: {
-            Location: `${url.origin}/dashboard/accounts?${qs.toString()}`,
-            "Set-Cookie": clearStateCookie,
-          },
-        });
-      };
-
-      if (errParam) return redirectErr(`Google denied authorization (${errParam}).`);
-      if (!qState || !cookieState || !constantTimeEq(qState, cookieState)) {
-        return redirectErr("OAuth state mismatch. Please try connecting Google again.");
-      }
-      if (!code) return redirectErr("Missing authorization code from Google.");
-
-      const clientId = (env.GOOGLE_CLIENT_ID || "").trim();
-      const clientSecret = (env.GOOGLE_CLIENT_SECRET || "").trim();
-      if (!clientId || !clientSecret) {
-        return redirectErr("Google OAuth client credentials are not configured.");
-      }
-
-      const redirectUri = `${url.origin}/api/accounts/google_workspace/callback`;
-      const tokResp = await fetch("https://oauth2.googleapis.com/token", {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          code,
-          client_id: clientId,
-          client_secret: clientSecret,
-          redirect_uri: redirectUri,
-          grant_type: "authorization_code",
-        }).toString(),
-      });
-      if (!tokResp.ok) {
-        return redirectErr(`Google token exchange failed (HTTP ${tokResp.status}).`);
-      }
-      const tok = (await tokResp.json()) as Record<string, unknown>;
-      const accessToken = String(tok.access_token || "").trim();
-      let refreshToken = String(tok.refresh_token || "").trim();
-      if (!accessToken) {
-        return redirectErr("Google did not return an access token.");
-      }
-
-      const infoResp = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
-      const info = infoResp.ok ? ((await infoResp.json()) as Record<string, unknown>) : {};
-      const emailAddr = String(info.email || auth.user.email).trim();
-      const googleName = String(info.name || "").trim();
-      const grantedScopes = String(tok.scope || "").trim()
-        ? String(tok.scope).split(" ")
-        : PROVIDER_MAP.get("google_workspace")?.default_scopes || [];
-
-      const existing = await env.DB.prepare(
-        "SELECT secret_blob FROM linked_accounts WHERE user_id = ? AND provider = ?"
-      )
-        .bind(auth.user.id, "google_workspace")
-        .first<{ secret_blob?: string }>();
-      if (!refreshToken && existing?.secret_blob) {
-        try {
-          refreshToken = String(JSON.parse(existing.secret_blob).refresh_token || "");
-        } catch {
-          // ignore
-        }
-      }
-
-      const tokenPayload = {
-        access_token: accessToken,
-        refresh_token: refreshToken,
-        expires_at: Date.now() / 1000 + Number(tok.expires_in || 3600),
-        token_type: String(tok.token_type || "Bearer"),
-      };
-      const now = Date.now() / 1000;
-      await env.DB.prepare(
-        `INSERT INTO linked_accounts
-         (user_id, provider, account_label, auth_type, status, secret_blob, secret_hint, metadata_json, scopes_json, updated_at)
-         VALUES (?, 'google_workspace', ?, 'oauth', 'connected', ?, ?, ?, ?, ?)
-         ON CONFLICT(user_id, provider) DO UPDATE SET
-           account_label = excluded.account_label,
-           auth_type = 'oauth',
-           status = 'connected',
-           secret_blob = excluded.secret_blob,
-           secret_hint = excluded.secret_hint,
-           metadata_json = excluded.metadata_json,
-           scopes_json = excluded.scopes_json,
-           updated_at = excluded.updated_at`
-      )
-        .bind(
-          auth.user.id,
-          emailAddr,
-          JSON.stringify(tokenPayload),
-          maskSecret(refreshToken || accessToken),
-          JSON.stringify({ account_email: emailAddr, google_name: googleName, oauth_connected: true }),
-          JSON.stringify(grantedScopes),
-          now
-        )
-        .run();
-
-      await recordEvent(env, auth.user.id, "account_linked", "ok", "google_workspace", `Connected Google OAuth (${emailAddr})`);
-
-      const okQs = new URLSearchParams({ oauth: "success", provider: "google_workspace" });
-      return new Response(null, {
-        status: 302,
-        headers: {
-          Location: `${url.origin}/dashboard/accounts?${okQs.toString()}`,
-          "Set-Cookie": clearStateCookie,
-        },
-      });
     }
 
     const linkMatch = path.match(/^\/api\/accounts\/([^/]+)\/link$/);

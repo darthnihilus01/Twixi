@@ -1,7 +1,8 @@
-import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
+import { GoogleSignInButton } from "../components/GoogleSignInButton";
 import { RuntimeOriginBadge } from "../components/RuntimeOriginBadge";
 import { useAuth } from "../context/AuthContext";
 import { portalApi } from "../lib/api";
@@ -11,6 +12,7 @@ import { usePageMeta } from "../lib/usePageMeta";
 export default function LoginPage() {
   const { setSession } = useAuth();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const runtime = usePortalRuntime();
 
   usePageMeta(
@@ -23,6 +25,14 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    const oauthState = searchParams.get("oauth");
+    if (oauthState === "error") {
+      setError(searchParams.get("detail") || "Google sign-in failed.");
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -81,7 +91,7 @@ export default function LoginPage() {
               Log in to Twixi
             </h2>
             <p className="body-copy" style={{ marginTop: 6 }}>
-              Enter your portal email and password to open your dashboard.
+              Sign in with Google or your portal email and password.
             </p>
           </div>
 
@@ -89,6 +99,10 @@ export default function LoginPage() {
             <div className="error-banner" role="alert">
               {error}
             </div>
+          )}
+
+          {runtime.googleOAuthEnabled && (
+            <GoogleSignInButton label="Continue with Google" />
           )}
 
           <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: 16 }}>

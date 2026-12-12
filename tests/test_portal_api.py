@@ -299,4 +299,67 @@ def test_delete_portal_account_and_public_routes(tmp_path: Path) -> None:
     assert logo.headers["content-type"].startswith("image/png")
 
 
+def test_google_oauth_unauthenticated_signin_flow(tmp_path: Path, monkeypatch) -> None:
+    from urllib.parse import parse_qs, urlparse
+    from twixi.portal.providers import AccountLinkingService
+
+    portal_db = tmp_path / "portal.db"
+    memory_db = tmp_path / "memory.db"
+    config_path = tmp_path / "config.json"
+
+    cfg = dict(DEFAULT_CONFIG)
+    cfg["memory_db_path"] = str(memory_db)
+    cfg["socket_path"] = str(tmp_path / "missing.sock")
+    cfg["google_client_id"] = "test-client-id.apps.googleusercontent.com"
+    cfg["google_client_secret"] = "test-client-secret"
+    save_config(cfg, path=config_path)
+
+    async def fake_exchange(self, *, code: str, redirect_uri: str):
+        assert code == "auth-code-123"
+        return {
+            "access_token": "ya29.fake-access",
+            "refresh_token": "1//fake-refresh",
+            "expires_in": 3600,
+            "token_type": "Bearer",
+            "email": "oauth.user@gmail.com",
+            "email_verified": True,
+            "display_name": "OAuth User",
+            "granted_scopes": [
+                "openid",
+                "https://www.googleapis.com/auth/userinfo.email",
+                "https://www.googleapis.com/auth/gmail.readonly",
+            ],
+        }
+
+    monkeypatch.setattr(AccountLinkingService, "exchange_google_oauth_code", fake_exchange)
+
+    app = create_app(portal_db_path=portal_db, memory_db_path=memory_db, config_path=config_path)
+    client = TestClient(app)
+
+    health = client.get("/api/health").json()
+    assert health["google_oauth_enabled"] is True
+
+    # Start OAuth while signed out
+    start = client.get("/api/accounts/google_workspace/oauth/start", follow_redirects=False)
+    assert start.status_code == 302
+    state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
+
+    # Callback creates user, signs them in, links google_workspace, redirects to /dashboard
+    cb = client.get(
+        f"/api/accounts/google_workspace/callback?code=auth-code-123&state={state}",
+        follow_redirects=False,
+    )
+    assert cb.status_code == 302
+    assert cb.headers["location"].startswith("/dashboard?oauth=success")
+
+    me = client.get("/api/auth/me").json()
+    assert me["authenticated"] is True
+    assert me["user"]["email"] == "oauth.user@gmail.com"
+    assert me["user"]["is_owner"] is True
+
+    accts = client.get("/api/accounts").json()
+    assert any(a["provider"] == "google_workspace" and a["configured"] for a in accts["connected"])
+
+
+
 

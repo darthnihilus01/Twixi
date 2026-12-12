@@ -19,6 +19,7 @@ from twixi.memory.store import MemoryStore
 from twixi.portal.providers import AccountLinkingService, query_daemon_state
 from twixi.portal.security import (
     SlidingRateLimiter,
+    generate_token,
     hash_password,
     is_loopback_host,
     is_loopback_origin,
@@ -178,7 +179,8 @@ def create_app(
 
     @app.get("/api/health")
     async def api_health() -> dict[str, Any]:
-        return {"ok": True, "service": "twixi-portal"}
+        oauth_ready = await asyncio.to_thread(linking_service.is_google_oauth_configured)
+        return {"ok": True, "service": "twixi-portal", "google_oauth_enabled": oauth_ready}
 
     @app.post("/api/auth/signup", status_code=201)
     async def api_signup(payload: SignupPayload, request: Request, response: Response) -> dict[str, Any]:
@@ -288,14 +290,21 @@ def create_app(
 
     @app.get("/api/auth/me")
     async def api_me(request: Request) -> dict[str, Any]:
+        oauth_ready = await asyncio.to_thread(linking_service.is_google_oauth_configured)
         pair = await _get_optional_session(request)
         if not pair:
-            return {"authenticated": False, "user": None, "csrf_token": None}
+            return {
+                "authenticated": False,
+                "user": None,
+                "csrf_token": None,
+                "google_oauth_enabled": oauth_ready,
+            }
         session, user = pair
         return {
             "authenticated": True,
             "user": user,
             "csrf_token": session["csrf_token"],
+            "google_oauth_enabled": oauth_ready,
         }
 
     @app.get("/api/auth/sessions")
@@ -388,20 +397,20 @@ def create_app(
         return await linking_service.list_accounts(user)
 
     @app.get("/api/accounts/google_workspace/oauth/start")
-    async def api_google_oauth_start(
-        request: Request,
-        pair: tuple[dict[str, Any], dict[str, Any]] = Depends(require_auth),
-    ):
+    async def api_google_oauth_start(request: Request):
+        from urllib.parse import urlencode
         from fastapi.responses import RedirectResponse
         from twixi.portal.security import generate_token
 
-        _session, _user = pair
+        pair = await _get_optional_session(request)
         state = generate_token(24)
         redirect_uri = str(request.url_for("api_google_oauth_callback"))
         try:
             auth_url = await linking_service.build_google_oauth_url(redirect_uri=redirect_uri, state=state)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            target = "/dashboard/accounts" if pair else "/login"
+            qs = urlencode({"oauth": "error", "provider": "google_workspace", "detail": str(exc)})
+            return RedirectResponse(url=f"{target}?{qs}", status_code=302)
         resp = RedirectResponse(url=auth_url, status_code=302)
         resp.set_cookie(
             key="twixi_oauth_state",
@@ -420,34 +429,79 @@ def create_app(
         code: str = "",
         state: str = "",
         error: str = "",
-        pair: tuple[dict[str, Any], dict[str, Any]] = Depends(require_auth),
     ):
         import hmac
         from urllib.parse import urlencode
         from fastapi.responses import RedirectResponse
 
-        _session, user = pair
+        pair = await _get_optional_session(request)
         cookie_state = request.cookies.get("twixi_oauth_state", "")
 
         def _redirect_err(msg: str) -> RedirectResponse:
+            target = "/dashboard/accounts" if pair else "/login"
             qs = urlencode({"oauth": "error", "provider": "google_workspace", "detail": msg})
-            r = RedirectResponse(url=f"/dashboard/accounts?{qs}", status_code=302)
+            r = RedirectResponse(url=f"{target}?{qs}", status_code=302)
             r.delete_cookie("twixi_oauth_state", path="/")
             return r
 
         if error:
             return _redirect_err(f"Google denied authorization ({error}).")
         if not state or not cookie_state or not hmac.compare_digest(state, cookie_state):
-            return _redirect_err("OAuth state mismatch. Please try connecting Google again.")
+            return _redirect_err("OAuth state mismatch. Please try continuing with Google again.")
         if not code:
             return _redirect_err("Missing authorization code from Google.")
 
         redirect_uri = str(request.url_for("api_google_oauth_callback"))
         try:
-            await linking_service.complete_google_oauth(user, code=code, redirect_uri=redirect_uri)
+            oauth_data = await linking_service.exchange_google_oauth_code(
+                code=code, redirect_uri=redirect_uri
+            )
         except ValueError as exc:
             return _redirect_err(str(exc))
 
+        if pair is None:
+            google_email = str(oauth_data.get("email") or "").strip().lower()
+            if not google_email or not oauth_data.get("email_verified", True):
+                return _redirect_err("Google account must have a verified email address to sign in.")
+            user = await asyncio.to_thread(portal_store.get_user_by_email, google_email)
+            if user is None:
+                display_name = str(oauth_data.get("display_name") or google_email.split("@", 1)[0])
+                random_pw_hash = await asyncio.to_thread(hash_password, generate_token(32))
+                user = await asyncio.to_thread(
+                    portal_store.create_user, google_email, display_name, random_pw_hash
+                )
+                await asyncio.to_thread(
+                    portal_store.record_event,
+                    user["id"],
+                    "user_signup",
+                    "ok",
+                    provider="google_workspace",
+                    detail=f"Signed up with Google ({google_email})",
+                )
+            else:
+                await asyncio.to_thread(
+                    portal_store.record_event,
+                    user["id"],
+                    "user_login",
+                    "ok",
+                    provider="google_workspace",
+                    detail=f"Signed in with Google ({google_email})",
+                )
+
+            ua = request.headers.get("user-agent", "")
+            raw_token, _session = await asyncio.to_thread(
+                portal_store.create_session, user["id"], user_agent=ua
+            )
+            await linking_service.save_google_oauth_tokens(user, oauth_data)
+
+            qs = urlencode({"oauth": "success", "provider": "google_workspace"})
+            resp = RedirectResponse(url=f"/dashboard?{qs}", status_code=302)
+            resp.delete_cookie("twixi_oauth_state", path="/")
+            _set_session_cookie(resp, request, raw_token)
+            return resp
+
+        _session, user = pair
+        await linking_service.save_google_oauth_tokens(user, oauth_data)
         qs = urlencode({"oauth": "success", "provider": "google_workspace"})
         resp = RedirectResponse(url=f"/dashboard/accounts?{qs}", status_code=302)
         resp.delete_cookie("twixi_oauth_state", path="/")

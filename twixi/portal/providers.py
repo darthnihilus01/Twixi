@@ -962,6 +962,13 @@ class AccountLinkingService:
         ok_all = gmail_r.status_code == 200 and cal_r.status_code == 200 and tasks_r.status_code == 200
         return ("ok" if ok_all else "error"), "Verified " + ", ".join(parts) + "."
 
+    def is_google_oauth_configured(self) -> bool:
+        cfg = self._load_owner_cfg()
+        return bool(
+            str(cfg.get("google_client_id", "")).strip()
+            and str(cfg.get("google_client_secret", "")).strip()
+        )
+
     async def build_google_oauth_url(self, redirect_uri: str, state: str) -> str:
         from urllib.parse import urlencode
 
@@ -985,9 +992,7 @@ class AccountLinkingService:
         )
         return f"https://accounts.google.com/o/oauth2/v2/auth?{params}"
 
-    async def complete_google_oauth(
-        self, user: dict[str, Any], *, code: str, redirect_uri: str
-    ) -> dict[str, Any]:
+    async def exchange_google_oauth_code(self, *, code: str, redirect_uri: str) -> dict[str, Any]:
         cfg = await asyncio.to_thread(self._load_owner_cfg)
         client_id = str(cfg.get("google_client_id", "")).strip()
         client_secret = str(cfg.get("google_client_secret", "")).strip()
@@ -1019,9 +1024,23 @@ class AccountLinkingService:
             )
             info = info_resp.json() if info_resp.status_code == 200 else {}
 
-        email_addr = str(info.get("email") or user["email"]).strip()
-        display_name = str(info.get("name") or "").strip()
-        granted_scopes = str(tok.get("scope") or "").split() or PROVIDER_MAP["google_workspace"].default_scopes
+        return {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "expires_in": float(tok.get("expires_in", 3600)),
+            "token_type": str(tok.get("token_type", "Bearer")),
+            "email": str(info.get("email") or "").strip().lower(),
+            "email_verified": info.get("email_verified", True) is not False,
+            "display_name": str(info.get("name") or "").strip(),
+            "granted_scopes": str(tok.get("scope") or "").split() or PROVIDER_MAP["google_workspace"].default_scopes,
+        }
+
+    async def save_google_oauth_tokens(self, user: dict[str, Any], oauth_data: dict[str, Any]) -> dict[str, Any]:
+        email_addr = str(oauth_data.get("email") or user["email"]).strip().lower()
+        display_name = str(oauth_data.get("display_name") or "").strip()
+        access_token = str(oauth_data.get("access_token") or "")
+        refresh_token = str(oauth_data.get("refresh_token") or "")
+        granted_scopes = list(oauth_data.get("granted_scopes") or PROVIDER_MAP["google_workspace"].default_scopes)
 
         existing = await asyncio.to_thread(self.store.get_linked_account, user["id"], "google_workspace")
         if not refresh_token and existing and existing.get("secret_blob"):
@@ -1033,8 +1052,8 @@ class AccountLinkingService:
         token_payload = {
             "access_token": access_token,
             "refresh_token": refresh_token,
-            "expires_at": time.time() + float(tok.get("expires_in", 3600)),
-            "token_type": str(tok.get("token_type", "Bearer")),
+            "expires_at": time.time() + float(oauth_data.get("expires_in", 3600)),
+            "token_type": str(oauth_data.get("token_type", "Bearer")),
         }
         acct = await asyncio.to_thread(
             self.store.upsert_linked_account,
@@ -1057,6 +1076,12 @@ class AccountLinkingService:
             detail=f"Connected Google OAuth ({email_addr})",
         )
         return acct
+
+    async def complete_google_oauth(
+        self, user: dict[str, Any], *, code: str, redirect_uri: str
+    ) -> dict[str, Any]:
+        oauth_data = await self.exchange_google_oauth_code(code=code, redirect_uri=redirect_uri)
+        return await self.save_google_oauth_tokens(user, oauth_data)
 
     async def reveal_bridge_token(self, user: dict[str, Any]) -> str:
         if not user.get("is_owner"):

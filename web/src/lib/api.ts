@@ -133,11 +133,15 @@ async function requestJson<T>(
 }
 
 export const portalApi = {
-  health: () => requestJson<{ ok: boolean; service: string }>("/api/health"),
+  health: () =>
+    requestJson<{ ok: boolean; service: string; google_oauth_enabled?: boolean }>("/api/health"),
   me: () =>
-    requestJson<{ authenticated: boolean; user: PortalUser | null; csrf_token: string | null }>(
-      "/api/auth/me"
-    ),
+    requestJson<{
+      authenticated: boolean;
+      user: PortalUser | null;
+      csrf_token: string | null;
+      google_oauth_enabled?: boolean;
+    }>("/api/auth/me"),
   signup: (email: string, display_name: string, password: string) =>
     requestJson<{ user: PortalUser; csrf_token: string }>("/api/auth/signup", {
       method: "POST",
