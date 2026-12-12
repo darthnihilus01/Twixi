@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Twixi Context Bridge Settings</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 520px; margin: 2rem auto; padding: 0 1rem; }
+    label { display: block; margin-top: 1rem; font-weight: 600; }
+    input { width: 100%; padding: 0.5rem; margin-top: 0.25rem; box-sizing: border-box; }
+    button { margin-top: 1rem; padding: 0.5rem 1rem; cursor: pointer; }
+    #status { margin-top: 0.75rem; color: #2e7d32; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <h2>Twixi Context Bridge</h2>
+  <p>Run <code>python3 -m twixi bridge-token</code> in your terminal and paste the token below.</p>
+  <label for="token">Bridge Token (X-Twixi-Token)</label>
+  <input id="token" type="password" placeholder="Paste token from twixi bridge-token" />
+  <label for="port">Daemon Port (default 17499)</label>
+  <input id="port" type="number" min="1" max="65535" value="17499" />
+  <button id="save">Save Settings</button>
+  <div id="status"></div>
+  <script src="options.js"></script>
+</body>
+</html>

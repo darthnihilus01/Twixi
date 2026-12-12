@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Twixi Context Bridge",
+  "version": "0.1.0",
+  "description": "Shares active tab URL, title, and selected text with your local Twixi daemon on 127.0.0.1.",
+  "permissions": ["tabs", "storage", "activeTab"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "options_page": "options.html"
+}

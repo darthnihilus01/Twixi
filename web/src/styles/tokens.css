@@ -1,0 +1,40 @@
+:root {
+  --bg-canvas: #ffffff;
+  --bg-subtle: #f3f5f8;
+  --bg-surface: #ffffff;
+  --bg-dark: #14171f;
+
+  --ink-primary: #14171f;
+  --ink-muted: #4b5262;
+  --ink-on-dark: #f8fafc;
+  --ink-muted-on-dark: #b9c0cf;
+
+  --accent-clay: #f2b705;
+  --accent-clay-hover: #e0a600;
+  --accent-clay-tint: #fef5d4;
+
+  --status-connected: #0d684a;
+  --status-connected-bg: #e7f6f0;
+  --status-warning: #8a4f00;
+  --status-warning-bg: #fef3dc;
+  --status-error: #b91c1c;
+  --status-error-bg: #feecec;
+
+  --border-hairline: #e2e6ee;
+  --border-strong: #c6cdd9;
+
+  --font-display: "Bricolage Grotesque Variable", "Bricolage Grotesque", system-ui, sans-serif;
+  --font-body: "Plus Jakarta Sans Variable", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+
+  --radius-sm: 8px;
+  --radius-md: 14px;
+  --radius-lg: 22px;
+  --radius-pill: 999px;
+
+  --container-max: 1180px;
+  --gutter: clamp(20px, 4vw, 40px);
+}

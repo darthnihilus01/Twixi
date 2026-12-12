@@ -1,0 +1,52 @@
+.twixi-mascot-btn {
+  background-color: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+
+.twixi-mascot-canvas {
+  width: 110px;
+  height: 110px;
+}
+
+.twixi-bubble {
+  min-width: 240px;
+  max-width: 300px;
+  padding: 13px 16px;
+  margin-bottom: 6px;
+  border-radius: 14px;
+  background-color: rgba(19, 21, 29, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  color: #f1f5f9;
+}
+
+.twixi-body {
+  font-size: 13px;
+  color: #e5e7eb;
+}
+
+.twixi-btn-row {
+  margin-top: 10px;
+  spacing: 8px;
+}
+
+.twixi-btn-approve {
+  background-color: #16a34a;
+  color: #ffffff;
+  border-radius: 8px;
+  padding: 5px 14px;
+  font-size: 12px;
+  font-weight: bold;
+}
+
+.twixi-btn-deny {
+  background-color: rgba(239, 68, 68, 0.18);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+  border-radius: 8px;
+  padding: 5px 14px;
+  font-size: 12px;
+  font-weight: bold;
+}

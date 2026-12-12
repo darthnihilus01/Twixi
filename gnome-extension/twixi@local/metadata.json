@@ -1,0 +1,7 @@
+{
+  "uuid": "twixi@local",
+  "name": "Twixi Corner Companion",
+  "description": "Always-on corner companion widget for the Twixi local AI agent.",
+  "shell-version": ["46", "47", "48", "49", "50"],
+  "version": 1
+}
